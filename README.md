@@ -39,7 +39,11 @@ Sur le téléphone, ouvrez l'adresse, puis :
 
 Après la première visite, l'application fonctionne hors ligne. Sur Android, une fois installée, elle apparaît dans le menu **Partager** de la galerie : partagez une vidéo vers « Analyse Muscu », choisissez l'exercice, et l'analyse est prête à lancer.
 
-Le dossier `screenshots/` contient les captures montrées dans la fenêtre d'installation. Le fichier `serve.py` ne sert qu'en local : il n'est pas publié (voir `.gitignore`). Le fichier vide `.nojekyll` demande à GitHub Pages de servir les fichiers tels quels.
+Le dossier `screenshots/` contient les captures montrées dans la fenêtre d'installation. Le fichier `serve.py` ne sert qu'en local : il n'est pas publié (voir `.gitignore`).
+
+### Publication sur GitHub Pages
+
+Le site est publié par le workflow `.github/workflows/pages.yml` à chaque `git push` sur `main`. Les trois gros fichiers du moteur (moteur WebAssembly, modèles Standard et Précis, environ 55 Mo) ne sont pas dans le dépôt : le workflow les récupère à leurs sources officielles (Google pour les modèles, paquet npm `@mediapipe/tasks-vision` 1.3.0 pour le moteur) et vérifie leur empreinte SHA-256. Si une source change un jour ses fichiers, la vérification échoue et le site déjà en ligne reste inchangé : mettez alors à jour l'empreinte dans le workflow après avoir testé le nouveau fichier.
 
 ## Utilisation
 
@@ -124,4 +128,4 @@ models/                                   modèles de posture : rapide, standard
 
 **Ajouter un exercice** : ajoutez une entrée dans `js/exercises.js` (vue conseillée, signal de répétition, critères). Les modèles de critères sont dans `js/criteria.js`.
 
-**Publier une mise à jour** : changez `VERSION` dans `sw.js` (et `APP_VERSION` dans `js/app.js`). Les utilisateurs voient alors « Une nouvelle version est disponible » avec un bouton « Mettre à jour ». Ensuite `git commit -am "…"` puis `git push` : GitHub Pages republie le site en une minute environ.
+**Publier une mise à jour** : changez `VERSION` dans `sw.js` (et `APP_VERSION` dans `js/app.js`). Les utilisateurs voient alors « Une nouvelle version est disponible » avec un bouton « Mettre à jour ». Ensuite `git commit -am "…"` puis `git push` sur `main` : le workflow republie le site en une à deux minutes.
