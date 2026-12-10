@@ -297,6 +297,36 @@ input[type="checkbox"]:not(.switch input) { width: 20px; height: 20px; accent-co
   .ex-card .badge { font-size: .72rem; padding: 2px 6px; }
 }
 .tips { margin: 0; padding-left: 1.2em; } .tips li { margin: 4px 0; }
+
+/* exercise: automatic detection or chosen from the list */
+.mode-pick { display: grid; gap: var(--s3); grid-template-columns: 1fr 1fr; }
+@media (max-width: 600px) { .mode-pick { grid-template-columns: 1fr; } }
+.mode-opt { position: relative; display: flex; gap: var(--s3); align-items: flex-start; padding: var(--s4); padding-right: 48px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2);
+  transition: border-color var(--t) var(--ease), background var(--t) var(--ease); }
+.mode-opt:hover { border-color: var(--accent-line); }
+.mode-opt input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.mode-opt:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+.mode-opt:has(input:checked) { border-color: var(--accent); background: var(--accent-tint); box-shadow: inset 0 0 0 1px var(--accent); }
+.mode-opt b { font-size: 1.02rem; margin-right: var(--s2); }
+.mode-opt small { display: block; color: var(--text-2); margin-top: 4px; line-height: 1.45; font-size: .88rem; }
+.mode-ic { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; flex: none; background: var(--surface-3); color: var(--accent);
+  transition: background var(--t) var(--ease), color var(--t) var(--ease); }
+.mode-ic svg { width: 24px; height: 24px; }
+.mode-opt:has(input:checked) .mode-ic { background: var(--accent-solid); color: var(--on-accent); }
+.mode-opt .tick { position: absolute; top: 12px; right: 12px; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+  border: 2px solid var(--line-strong); color: transparent; transition: background var(--t) var(--ease), border-color var(--t) var(--ease); }
+.mode-opt .tick svg { width: 14px; height: 14px; }
+.mode-opt:has(input:checked) .tick { background: var(--accent-solid); border-color: var(--accent-solid); color: var(--on-accent); }
+.btn.sm { min-height: 40px; padding: 0 14px; font-size: .88rem; border-radius: var(--radius-sm); }
+@media (pointer: coarse) { .btn.sm { min-height: 44px; } }
+/* what the detection found, per série */
+.det { display: flex; align-items: center; gap: 6px; margin: var(--s2) 0 0; color: var(--text-2); }
+.det svg { width: 16px; height: 16px; flex: none; color: var(--accent); }
+.det.moyenne svg { color: var(--st-warn); } .det.faible svg { color: var(--st-bad); }
+.alt-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-top: var(--s2); }
+#series { scroll-margin-top: 80px; }
+#series:focus { outline: none; }
 .checklist { list-style: none; margin: var(--s2) 0 0; padding: 0; display: grid; gap: 6px; }
 .checklist li { display: flex; gap: var(--s2); align-items: flex-start; }
 .checklist svg { width: 18px; height: 18px; flex: none; margin-top: 3px; color: var(--st-good); }

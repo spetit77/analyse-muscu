@@ -5,11 +5,11 @@
 //   active ('cache-engine' message) and they download in the background, one file at a time, only the
 //   missing ones. Cache first afterwards. A file the analysis needs before its download ends is shared
 //   with that download instead of being fetched twice.
-const VERSION = 'am-1.2.1';
+const VERSION = 'am-1.3.0';
 const ENGINE = 'am-engine-1';
 const SHARE = 'am-share'; // a video shared from the phone's gallery, waiting for the app to pick it up
 const SHELL = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest',
-  'js/app.js', 'js/pose.js', 'js/kinematics.js', 'js/criteria.js', 'js/exercises.js', 'js/scoring.js', 'js/overlay.js', 'js/recorder.js', 'js/report.js', 'js/db.js',
+  'js/app.js', 'js/pose.js', 'js/kinematics.js', 'js/detect.js', 'js/criteria.js', 'js/exercises.js', 'js/scoring.js', 'js/overlay.js', 'js/recorder.js', 'js/report.js', 'js/db.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-32.png',
   'icons/shortcut-new.png', 'icons/shortcut-history.png'];
 const ENGINE_CORE = ['vendor/mediapipe/vision_bundle.mjs', 'vendor/mediapipe/wasm/vision_wasm_internal.js', 'vendor/mediapipe/wasm/vision_wasm_internal.wasm'];
