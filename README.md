@@ -37,7 +37,7 @@ Sur le téléphone, ouvrez l'adresse, puis :
 - iPhone : Partager, puis « Sur l'écran d'accueil » ;
 - Android : bouton « Installer l'application », ou menu puis « Installer l'application ».
 
-Après la première visite, l'application fonctionne hors ligne. Sur Android, une fois installée, elle apparaît dans le menu **Partager** de la galerie : partagez une vidéo vers « Analyse Muscu », choisissez l'exercice, et l'analyse est prête à lancer.
+Après la première visite, l'application s'ouvre hors ligne. Le moteur d'analyse (20 à 45 Mo selon la précision choisie) se télécharge ensuite en arrière-plan, sans bloquer l'application : la page **Réglages** indique quand l'analyse fonctionne, elle aussi, sans connexion. Sur Android, une fois installée, elle apparaît dans le menu **Partager** de la galerie : partagez une vidéo vers « Analyse Muscu », choisissez l'exercice, et l'analyse est prête à lancer.
 
 Le dossier `screenshots/` contient les captures montrées dans la fenêtre d'installation. Le fichier `serve.py` ne sert qu'en local : il n'est pas publié (voir `.gitignore`).
 
