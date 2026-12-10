@@ -37,7 +37,7 @@ Sur le téléphone, ouvrez l'adresse, puis :
 - iPhone : Partager, puis « Sur l'écran d'accueil » ;
 - Android : bouton « Installer l'application », ou menu puis « Installer l'application ».
 
-Après la première visite, l'application s'ouvre hors ligne. Le moteur d'analyse (20 à 45 Mo selon la précision choisie) se télécharge ensuite en arrière-plan, sans bloquer l'application : la page **Réglages** indique quand l'analyse fonctionne, elle aussi, sans connexion. Sur Android, une fois installée, elle apparaît dans le menu **Partager** de la galerie : partagez une vidéo vers « Analyse Muscu », choisissez l'exercice, et l'analyse est prête à lancer.
+Après la première visite, l'application s'ouvre hors ligne. Le moteur d'analyse (20 à 45 Mo selon la précision choisie) se télécharge ensuite en arrière-plan, sans bloquer l'application : la page **Réglages** indique quand l'analyse fonctionne, elle aussi, sans connexion. Sur Android, une fois installée, elle apparaît dans le menu **Partager** de la galerie : partagez une vidéo vers « Analyse Muscu » : l'analyse est prête à lancer.
 
 Le dossier `screenshots/` contient les captures montrées dans la fenêtre d'installation. Le fichier `serve.py` ne sert qu'en local : il n'est pas publié (voir `.gitignore`).
 
@@ -47,10 +47,10 @@ Le site est publié par le workflow `.github/workflows/pages.yml` à chaque `git
 
 ## Utilisation
 
-1. **Analyser** : choisissez l'exercice (21 mouvements, ou « Autre mouvement » pour les autres), puis la vidéo. Le nom du client, la charge et des notes sont facultatifs.
+1. **Analyser** : choisissez la vidéo. L'exercice est reconnu automatiquement, série par série. Vous pouvez aussi le choisir dans la liste (21 mouvements, ou « Autre mouvement » pour les autres). Le nom du client, la charge et des notes sont facultatifs.
 2. L'analyse prend environ 2 à 3 fois la durée de la vidéo (réglage « Standard », 30 images/s).
 3. Le résultat comporte quatre onglets :
-   - **Résumé** : défauts, points forts, détail par série. Si une vidéo enchaîne plusieurs exercices, vous pouvez changer l'exercice de chaque série ou ignorer une série.
+   - **Résumé** : défauts, points forts, détail par série. Chaque série indique l'exercice reconnu et la fiabilité de la reconnaissance. Si elle est incertaine, l'application vous demande de vérifier et propose les exercices les plus proches : un geste suffit pour corriger, et le score est recalculé. Vous pouvez aussi ignorer une série.
    - **Vidéo** : lecture image par image et export MP4.
    - **Rapport** : version client ou technique, à télécharger en PNG ou à partager.
    - **Données** : tableaux par répétition, export CSV ou JSON.
@@ -60,7 +60,7 @@ Une vidéo contenant plusieurs séries filmées séparément (coupes de montage)
 ### Bien filmer
 
 - Le corps entier doit être visible, téléphone posé et immobile.
-- Utilisez l'angle indiqué sous chaque exercice (profil, face ou 3/4).
+- Filmez de profil pour la plupart des exercices, de face pour les tractions, le tirage vertical, les shrugs et les élévations latérales. Si vous choisissez l'exercice, l'angle conseillé est indiqué sous chacun.
 - Cadrez une seule personne, avec une bonne lumière.
 
 ## Exercices pris en charge
@@ -75,6 +75,21 @@ Une vidéo contenant plusieurs séries filmées séparément (coupes de montage)
 | Autre | autre mouvement : compte les répétitions, note la vitesse de retour, la régularité, la stabilité du buste et la symétrie |
 
 Chaque exercice a ses propres critères, pondérés. Exemples : stabilité du buste, profondeur, contrôle de la descente, amplitude, régularité, symétrie, genoux.
+
+## Reconnaissance automatique de l'exercice
+
+Pour chaque série, l'application décrit la position du corps et ce qui bouge : inclinaison du buste, position des cuisses (debout, assis, allongé), amplitude des genoux, des hanches et des coudes, hauteur des mains par rapport aux épaules et aux hanches, écart des pieds, élévation des épaules. Ces mesures viennent du squelette en 3D : elles ne dépendent pas de l'angle de caméra. Elles sont comparées à une signature par exercice. Si aucune ne correspond assez, la série est notée comme « Autre mouvement » et l'application vous demande de choisir. Un membre hors du cadre n'est pas compté : un exercice qui en a besoin pour être reconnu est alors écarté.
+
+La fiabilité affichée (élevée, moyenne, faible) dépend de la ressemblance avec la signature et de l'écart avec l'exercice suivant. En dessous de « élevée », l'application demande de vérifier.
+
+**Tests** : 26 vidéos publiques (Pexels, souvent recadrées et filmées caméra à la main) et 5 séries filmées en salle. 30 séries sur 31 sont reconnues ; la dernière (curl au pupitre, absent de la bibliothèque) est classée « Autre mouvement ». Sur des extraits plus courts ou à cadence réduite de ces vidéos, la reconnaissance se trompe 1 fois sur 93 : le reste du temps, quand elle doute, elle demande de vérifier.
+
+Limites connues :
+
+- le curl et le curl marteau ne diffèrent que par la prise : l'application propose le curl, et le curl marteau en alternative ;
+- un curl très court (avant-bras jamais au-dessus de l'horizontale) peut être pris pour une extension triceps à la poulie ;
+- le squat avant, le squat goblet et le squat bulgare n'ont pas encore été testés sur de vraies vidéos ;
+- il faut voir le corps entier, ou au moins le haut du corps pour les exercices des bras.
 
 ## Le score
 
@@ -118,6 +133,7 @@ css/app.css                               design system : couleurs, typographie,
 js/app.js                                 écrans, navigation, historique, réglages
 js/pose.js                                lecture de la vidéo et détection de posture (MediaPipe)
 js/kinematics.js                          lissage, découpage en séries, angles, répétitions
+js/detect.js                              reconnaissance automatique de l'exercice
 js/exercises.js, js/criteria.js           bibliothèque d'exercices et critères de notation
 js/scoring.js                             calcul des scores, points forts et défauts
 js/overlay.js, js/recorder.js             dessin sur la vidéo et export MP4
@@ -126,6 +142,6 @@ js/db.js                                  stockage local (IndexedDB)
 models/                                   modèles de posture : rapide, standard, précis
 ```
 
-**Ajouter un exercice** : ajoutez une entrée dans `js/exercises.js` (vue conseillée, signal de répétition, critères). Les modèles de critères sont dans `js/criteria.js`.
+**Ajouter un exercice** : ajoutez une entrée dans `js/exercises.js` (vue conseillée, signal de répétition, critères). Les modèles de critères sont dans `js/criteria.js`. Pour qu'il soit reconnu automatiquement, ajoutez aussi sa signature dans `js/detect.js`.
 
 **Publier une mise à jour** : changez `VERSION` dans `sw.js` (et `APP_VERSION` dans `js/app.js`). Les utilisateurs voient alors « Une nouvelle version est disponible » avec un bouton « Mettre à jour ». Ensuite `git commit -am "…"` puis `git push` sur `main` : le workflow republie le site en une à deux minutes.

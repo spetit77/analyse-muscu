@@ -1,6 +1,7 @@
 // Analyse Muscu: screens, analysis flow, player, reports and history.
 import { extractPose, loadVideo, seek } from './pose.js';
 import { detectSeries } from './kinematics.js';
+import { recognize } from './detect.js';
 import { analyze, band, medianRep, summarize } from './scoring.js';
 import { EXERCISES, CATEGORIES, byId } from './exercises.js';
 import { Compositor } from './overlay.js';
@@ -9,7 +10,7 @@ import { renderReport, framesNeeded } from './report.js';
 import { store, settings, storageInfo } from './db.js';
 import { fmt } from './criteria.js';
 
-export const APP_VERSION = '1.2.1';
+export const APP_VERSION = '1.3.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const view = document.getElementById('view');
@@ -43,6 +44,8 @@ const I = {
   camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>',
   upload: '<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>',
   moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+  scan: '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><circle cx="12" cy="8.5" r="1.5"/><path d="M12 10.5v4M9 12.5h6M10.3 17.5 12 14.5l1.7 3"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r=".8"/><circle cx="4.5" cy="12" r=".8"/><circle cx="4.5" cy="18" r=".8"/>',
 };
 const icon = (n, cls = '') => `<svg ${cls ? `class="${cls}" ` : ''}viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[n]}</svg>`;
 
@@ -85,6 +88,7 @@ async function shareFile(file, title) {
   try { await navigator.share({ files: [file], title }); } catch (e) { if (e.name !== 'AbortError') toast('Partage impossible sur cet appareil.'); }
 }
 const canShareFiles = (f) => !!navigator.canShare && navigator.canShare({ files: [f] });
+const listFr = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} et ${xs[xs.length - 1]}` : String(xs[0] ?? ''));
 const titleOf = (ids) => (ids && ids.length ? ids.map((id) => byId(id).name).join(' + ') : 'Analyse');
 const fileBase = (rec) => `analyse-${slug(titleOf(rec.summary?.exerciseIds || [rec.exerciseId]))}-${new Date(rec.createdAt).toISOString().slice(0, 10)}`;
 const etaTxt = (s) => (s == null || !isFinite(s) ? '' : s < 60 ? `environ ${Math.max(1, Math.round(s))} s restantes` : `environ ${Math.round(s / 60)} min restantes`);
@@ -101,7 +105,7 @@ matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', () => a
 
 let job = null; // running analysis
 let current = null; // loaded result { id, rec, pose, A, comp, reports }
-const newDraft = () => ({ exerciseId: null, file: null, client: '', load: '', unit: settings.get().unit, notes: '', cat: 'Tous', q: '' });
+const newDraft = () => ({ mode: 'auto', exerciseId: null, file: null, client: '', load: '', unit: settings.get().unit, notes: '', cat: 'Tous', q: '' });
 let draft = newDraft();
 let cleanups = [];
 const onLeave = (fn) => cleanups.push(fn);
@@ -206,7 +210,7 @@ async function viewHome() {
     <div>
       <p class="eyebrow">Analyse vidéo · musculation</p>
       <h1>Votre technique, <em>mesurée</em> rep par rep</h1>
-      <p class="lead">Filmez une série avec votre téléphone. L'application compte les répétitions, mesure les angles et le tempo, puis donne un score sur 100 avec des conseils simples à appliquer.</p>
+      <p class="lead">Filmez une série avec votre téléphone. L'application reconnaît l'exercice, compte les répétitions, mesure les angles et le tempo, puis donne un score sur 100 avec des conseils simples à appliquer.</p>
       <div class="hero-actions">
         <a class="btn primary lg" href="#/nouvelle">${icon('plus')}Nouvelle analyse</a>
         <button class="btn lg hidden" data-install>${icon('install')}Installer l'application</button>
@@ -247,18 +251,90 @@ function paintJobBanner() {
 }
 
 // ---------------------------------------------------------------- new analysis
+// Filming advice when the exercise is not known yet (automatic detection).
+const FILM_TIPS = [
+  'Filmez de profil pour la plupart des exercices ; de face pour les tractions, le tirage vertical, les shrugs et les élévations latérales.',
+  'Téléphone posé (pas tenu à la main), à 2–4 m, tout le corps dans l\'image.',
+  'Bonne lumière, sans contre-jour. Évitez qu\'une autre personne passe devant.',
+  'Plusieurs séries ou plusieurs exercices dans la même vidéo ? Chaque changement de plan devient une série, reconnue séparément.',
+];
+
 function viewNew() {
   const st = settings.get();
   const coarse = matchMedia('(pointer: coarse)').matches;
   view.innerHTML = `
   <div class="page-head"><p class="eyebrow">En 2 étapes</p><h1>Nouvelle analyse</h1></div>
-  <section class="card">
-    <h2 class="step-title"><span class="n">1</span>Quel exercice ?</h2>
-    <div class="search">${icon('search')}<input type="search" id="q" placeholder="Rechercher : squat, rowing, curl…" value="${esc(draft.q)}" aria-label="Rechercher un exercice"></div>
-    <div class="pill-group" id="cats" style="margin:12px 0">${['Tous', ...CATEGORIES].map((c) => `<button data-c="${c}" aria-pressed="${c === draft.cat}">${c}</button>`).join('')}</div>
-    <div class="grid cols-3" id="exgrid"></div>
+  <section class="card" id="step1">
+    <h2 class="step-title"><span class="n">1</span>Votre vidéo</h2>
+    <div class="banner" id="tips"></div>
+    <div class="file-drop" style="margin-top:16px;${coarse ? '' : 'grid-template-columns:1fr'}">
+      ${coarse ? `<label class="drop-tile">${icon('video')}Filmer maintenant<small>Caméra arrière</small><input type="file" accept="video/*" capture="environment" hidden data-file></label>` : ''}
+      <label class="drop-tile">${icon('upload')}Choisir une vidéo<small>${coarse ? 'Dans la galerie' : 'ou la glisser ici · MP4, MOV, WebM'}</small><input type="file" accept="video/*" hidden data-file></label>
+    </div>
+    <div id="chosen" style="margin-top:12px"></div>
   </section>
-  <section class="card hidden" id="step2"></section>`;
+  <section class="card section" id="step2">
+    <h2 class="step-title"><span class="n">2</span>Quel exercice ?</h2>
+    <div class="mode-pick" role="radiogroup" aria-label="Choix de l'exercice">
+      <label class="mode-opt"><input type="radio" name="mode" value="auto" ${draft.mode === 'auto' ? 'checked' : ''}>
+        <span class="mode-ic">${icon('scan')}</span>
+        <span><b>Détection automatique</b><span class="badge">Recommandé</span>
+          <small>L'application reconnaît l'exercice de chaque série. Vous pourrez le corriger après l'analyse.</small></span>
+        <span class="tick">${icon('check')}</span></label>
+      <label class="mode-opt"><input type="radio" name="mode" value="manual" ${draft.mode === 'manual' ? 'checked' : ''}>
+        <span class="mode-ic">${icon('list')}</span>
+        <span><b>Je choisis l'exercice</b>
+          <small>Pour une variante, ou si la détection s'est trompée sur une vidéo semblable.</small></span>
+        <span class="tick">${icon('check')}</span></label>
+    </div>
+    <div id="manual" class="${draft.mode === 'manual' ? '' : 'hidden'}" style="margin-top:16px">
+      <div class="search">${icon('search')}<input type="search" id="q" placeholder="Rechercher : squat, rowing, curl…" value="${esc(draft.q)}" aria-label="Rechercher un exercice"></div>
+      <div class="pill-group" id="cats" style="margin:12px 0">${['Tous', ...CATEGORIES].map((c) => `<button data-c="${c}" aria-pressed="${c === draft.cat}">${c}</button>`).join('')}</div>
+      <div class="grid cols-3" id="exgrid"></div>
+    </div>
+    <div class="grid cols-2" style="margin-top:20px">
+      <label class="field"><span>Client (facultatif)</span><input type="text" id="client" value="${esc(draft.client)}" placeholder="Prénom ou nom" autocomplete="off"></label>
+      <label class="field"><span>Charge (facultatif)</span><div class="inline-field"><input type="number" id="load" min="0" step="0.5" inputmode="decimal" value="${esc(draft.load)}">
+        <select id="unit" aria-label="Unité"><option ${draft.unit === 'kg' ? 'selected' : ''}>kg</option><option ${draft.unit === 'lb' ? 'selected' : ''}>lb</option></select></div></label>
+    </div>
+    <label class="field" style="margin-top:12px"><span>Notes (facultatif)</span><textarea id="notes" placeholder="Ressenti, objectif de la séance…">${esc(draft.notes)}</textarea></label>
+    <button class="btn primary lg block" id="go" style="margin-top:16px" aria-describedby="goHint">Lancer l'analyse</button>
+    <p class="small muted" id="goHint" style="margin-top:8px"></p>
+    <p class="small muted" style="margin-top:4px">Précision « ${{ lite: 'Rapide', full: 'Standard', heavy: 'Précise' }[st.precision]} » (modifiable dans Réglages). L'analyse prend environ 1 à 3 fois la durée de la vidéo selon l'appareil.</p>
+  </section>`;
+
+  const chosenEx = () => (draft.mode === 'manual' && draft.exerciseId ? byId(draft.exerciseId) : null);
+  const paintTips = () => {
+    const ex = chosenEx();
+    $('#tips').innerHTML = `${icon('camera')}<div><b>${ex ? `Comment filmer : ${esc(ex.name)}` : 'Comment filmer'}</b>
+      <ul class="checklist small">${(ex ? [ex.viewHelp, ...FILM_TIPS.slice(1)] : FILM_TIPS).map((t) => `<li>${icon('check')}<span>${esc(t)}</span></li>`).join('')}</ul></div>`;
+  };
+  const paintGo = () => {
+    const missing = !draft.file ? 'Choisissez d\'abord une vidéo.' : draft.mode === 'manual' && !draft.exerciseId ? 'Choisissez l\'exercice dans la liste, ou la détection automatique.' : '';
+    $('#go').disabled = !!missing;
+    $('#goHint').textContent = missing || (draft.mode === 'auto' ? 'L\'exercice sera reconnu pendant l\'analyse.' : `Exercice : ${byId(draft.exerciseId).name}.`);
+  };
+
+  // step 1: the video
+  const s1 = $('#step1'), chosen = $('#chosen');
+  const paintFile = () => {
+    if (!draft.file) { chosen.innerHTML = ''; paintGo(); return; }
+    const u = URL.createObjectURL(draft.file); onLeave(() => URL.revokeObjectURL(u));
+    chosen.innerHTML = `<video class="preview-video" src="${u}" controls muted playsinline preload="metadata"></video>
+      <p class="small muted" id="finfo" style="margin-top:6px">${esc(draft.file.name)} · ${(draft.file.size / 1e6).toFixed(1).replace('.', ',')} Mo</p>`;
+    $('video', chosen).addEventListener('loadedmetadata', (e) => {
+      const d = e.target.duration;
+      $('#finfo').textContent += ` · ${mmss(d)}${d > 90 ? ' · vidéo longue : analyse à 15 images/s' : ''}`;
+    });
+    paintGo();
+  };
+  $$('[data-file]', s1).forEach((inp) => inp.addEventListener('change', () => { if (inp.files[0]) { draft.file = inp.files[0]; paintFile(); } }));
+  const tiles = $$('.drop-tile', s1);
+  s1.addEventListener('dragover', (e) => { e.preventDefault(); tiles.forEach((t) => t.classList.add('over')); });
+  s1.addEventListener('dragleave', (e) => { if (!s1.contains(e.relatedTarget)) tiles.forEach((t) => t.classList.remove('over')); });
+  s1.addEventListener('drop', (e) => { e.preventDefault(); tiles.forEach((t) => t.classList.remove('over')); const f = [...e.dataTransfer.files].find((x) => x.type.startsWith('video/')); if (f) { draft.file = f; paintFile(); } });
+
+  // step 2: automatic detection, or the exercise list
   const grid = $('#exgrid');
   const paintGrid = () => {
     const q = norm(draft.q.trim());
@@ -268,6 +344,11 @@ function viewNew() {
       : '<div class="empty">Aucun exercice trouvé. Choisissez « Autre mouvement » pour un exercice non listé.</div>';
   };
   paintGrid();
+  $$('input[name="mode"]').forEach((r) => r.addEventListener('change', () => {
+    draft.mode = r.value;
+    $('#manual').classList.toggle('hidden', draft.mode !== 'manual');
+    paintTips(); paintGo();
+  }));
   $('#q').addEventListener('input', (e) => { draft.q = e.target.value; paintGrid(); });
   $('#cats').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
@@ -277,64 +358,22 @@ function viewNew() {
     const b = e.target.closest('.ex-card'); if (!b) return;
     draft.exerciseId = b.dataset.id;
     $$('.ex-card', grid).forEach((x) => x.setAttribute('aria-pressed', x === b));
-    paintStep2(true);
+    paintTips(); paintGo();
   });
-  const paintStep2 = (scroll) => {
-    const s2 = $('#step2'); if (!draft.exerciseId) return;
-    const ex = byId(draft.exerciseId);
-    s2.classList.remove('hidden');
-    s2.innerHTML = `
-      <h2 class="step-title"><span class="n">2</span>Votre vidéo</h2>
-      <div class="banner">${icon('camera')}<div><b>Comment filmer : ${esc(ex.name)}</b>
-        <ul class="checklist small">${[ex.viewHelp, 'Téléphone posé (pas tenu à la main), à 2–4 m, tout le corps dans l\'image.',
-          'Bonne lumière, sans contre-jour. Évitez qu\'une autre personne passe devant.',
-          'Plusieurs séries ou plusieurs angles dans la même vidéo ? L\'application détecte les changements de plan.'].map((t) => `<li>${icon('check')}<span>${esc(t)}</span></li>`).join('')}</ul></div></div>
-      <div class="file-drop" style="margin-top:16px;${coarse ? '' : 'grid-template-columns:1fr'}">
-        ${coarse ? `<label class="drop-tile">${icon('video')}Filmer maintenant<small>Caméra arrière</small><input type="file" accept="video/*" capture="environment" hidden data-file></label>` : ''}
-        <label class="drop-tile">${icon('upload')}${coarse ? 'Choisir une vidéo' : 'Choisir une vidéo'}<small>${coarse ? 'Dans la galerie' : 'ou la glisser ici · MP4, MOV, WebM'}</small><input type="file" accept="video/*" hidden data-file></label>
-      </div>
-      <div id="chosen" style="margin-top:12px"></div>
-      <div class="grid cols-2" style="margin-top:16px">
-        <label class="field"><span>Client (facultatif)</span><input type="text" id="client" value="${esc(draft.client)}" placeholder="Prénom ou nom" autocomplete="off"></label>
-        <label class="field"><span>Charge (facultatif)</span><div class="inline-field"><input type="number" id="load" min="0" step="0.5" inputmode="decimal" value="${esc(draft.load)}">
-          <select id="unit" aria-label="Unité"><option ${draft.unit === 'kg' ? 'selected' : ''}>kg</option><option ${draft.unit === 'lb' ? 'selected' : ''}>lb</option></select></div></label>
-      </div>
-      <label class="field" style="margin-top:12px"><span>Notes (facultatif)</span><textarea id="notes" placeholder="Ressenti, objectif de la séance…">${esc(draft.notes)}</textarea></label>
-      <button class="btn primary lg block" id="go" style="margin-top:16px" ${draft.file ? '' : 'disabled'}>Lancer l'analyse</button>
-      <p class="small muted" style="margin-top:8px">Précision « ${{ lite: 'Rapide', full: 'Standard', heavy: 'Précise' }[st.precision]} » (modifiable dans Réglages). L'analyse prend environ 1 à 3 fois la durée de la vidéo selon l'appareil.</p>`;
-    const chosen = $('#chosen');
-    const paintFile = () => {
-      if (!draft.file) { chosen.innerHTML = ''; return; }
-      const u = URL.createObjectURL(draft.file); onLeave(() => URL.revokeObjectURL(u));
-      chosen.innerHTML = `<video class="preview-video" src="${u}" controls muted playsinline preload="metadata"></video>
-        <p class="small muted" id="finfo" style="margin-top:6px">${esc(draft.file.name)} · ${(draft.file.size / 1e6).toFixed(1).replace('.', ',')} Mo</p>`;
-      $('video', chosen).addEventListener('loadedmetadata', (e) => {
-        const d = e.target.duration;
-        $('#finfo').textContent += ` · ${mmss(d)}${d > 90 ? ' · vidéo longue : analyse à 15 images/s' : ''}`;
-      });
-      $('#go').disabled = false;
-    };
-    paintFile();
-    $$('[data-file]', s2).forEach((inp) => inp.addEventListener('change', () => { if (inp.files[0]) { draft.file = inp.files[0]; paintFile(); } }));
-    const tiles = $$('.drop-tile', s2);
-    s2.addEventListener('dragover', (e) => { e.preventDefault(); tiles.forEach((t) => t.classList.add('over')); });
-    s2.addEventListener('dragleave', (e) => { if (!s2.contains(e.relatedTarget)) tiles.forEach((t) => t.classList.remove('over')); });
-    s2.addEventListener('drop', (e) => { e.preventDefault(); tiles.forEach((t) => t.classList.remove('over')); const f = [...e.dataTransfer.files].find((x) => x.type.startsWith('video/')); if (f) { draft.file = f; paintFile(); } });
-    $('#client').addEventListener('input', (e) => { draft.client = e.target.value; });
-    $('#load').addEventListener('input', (e) => { draft.load = e.target.value; });
-    $('#unit').addEventListener('change', (e) => { draft.unit = e.target.value; });
-    $('#notes').addEventListener('input', (e) => { draft.notes = e.target.value; });
-    $('#go').addEventListener('click', () => startAnalysis());
-    if (scroll) s2.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
-  };
-  paintStep2(false);
+  $('#client').addEventListener('input', (e) => { draft.client = e.target.value; });
+  $('#load').addEventListener('input', (e) => { draft.load = e.target.value; });
+  $('#unit').addEventListener('change', (e) => { draft.unit = e.target.value; });
+  $('#notes').addEventListener('input', (e) => { draft.notes = e.target.value; });
+  $('#go').addEventListener('click', () => startAnalysis());
+  paintTips(); paintFile();
 }
 
 async function startAnalysis() {
   if (job && !job.error) { location.hash = '#/analyse'; return; }
   const d = draft; const st = settings.get();
   const ctrl = new AbortController();
-  job = { status: 'Préparation…', done: 0, total: 0, eta: null, ctrl, error: null, exName: byId(d.exerciseId).name, fileName: d.file.name };
+  const auto = d.mode !== 'manual' || !d.exerciseId;
+  job = { status: 'Préparation…', done: 0, total: 0, eta: null, ctrl, error: null, exName: auto ? 'Détection automatique' : byId(d.exerciseId).name, fileName: d.file.name };
   location.hash = '#/analyse';
   let wake = null;
   try { wake = await navigator.wakeLock?.request('screen'); } catch (_) { /* optional */ }
@@ -344,12 +383,20 @@ async function startAnalysis() {
       onStatus: (s) => { job.status = s; paintJob(); },
       onProgress: (p) => { Object.assign(job, p); paintJob(); },
     });
+    const cuts = detectSeries(pose);
+    let defs;
+    if (auto) {
+      job.status = 'Reconnaissance de l\'exercice…'; job.eta = null; paintJob();
+      await new Promise((r) => setTimeout(r, 0)); // let the status show
+      defs = recognize(pose, cuts).map((s) => ({ start: s.start, end: s.end, exerciseId: s.exerciseId,
+        auto: { id: s.auto.id, confidence: s.auto.confidence, level: s.auto.level, alternatives: s.auto.alternatives } }));
+      job.exName = titleOf([...new Set(defs.map((s) => s.exerciseId))]);
+    } else defs = cuts.map((s) => ({ start: s.start, end: s.end, exerciseId: d.exerciseId }));
     job.status = 'Calcul du score…'; job.eta = null; paintJob();
-    const defs = detectSeries(pose).map((s) => ({ start: s.start, end: s.end, exerciseId: d.exerciseId }));
     const A = analyze(pose, defs);
     const id = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
     const rec = {
-      id, createdAt: Date.now(), exerciseId: d.exerciseId, client: d.client.trim(), load: d.load, unit: d.unit, notes: d.notes.trim(), fileName: d.file.name,
+      id, createdAt: Date.now(), exerciseId: auto ? mainExercise(defs) : d.exerciseId, detected: auto, client: d.client.trim(), load: d.load, unit: d.unit, notes: d.notes.trim(), fileName: d.file.name,
       video: st.keepVideo ? d.file : null,
       pose: { fps: pose.fps, videoFps: pose.videoFps, n: pose.n, W: pose.W, H: pose.H, duration: pose.duration, precision: pose.precision, delegate: pose.delegate, p2: pose.p2, p3: pose.p3, diff: pose.diff },
       series: defs, summary: summarize(A),
@@ -366,6 +413,14 @@ async function startAnalysis() {
     console.error(e);
     if (job) { job.error = await analysisError(e); paintJob(); paintJobBanner(); }
   } finally { try { await wake?.release(); } catch (_) { /* ignore */ } }
+}
+
+/** The exercise of most of the video (for a record with several séries). */
+function mainExercise(defs) {
+  const len = {};
+  defs.forEach((s) => { if (s.exerciseId !== 'skip') len[s.exerciseId] = (len[s.exerciseId] || 0) + s.end - s.start; });
+  const ids = Object.keys(len).sort((a, b) => (a === 'generic') - (b === 'generic') || len[b] - len[a]);
+  return ids[0] || 'generic';
 }
 
 function toJpeg(src, q, maxW) {
@@ -450,7 +505,7 @@ async function viewResult(id, tab) {
       <div>${ring(A.overall, 136)}</div>
       <div><p class="small muted" style="margin:0">${dateFr(rec.createdAt, true)}${rec.client ? ` · ${esc(rec.client)}` : ''}</p>
         <h1>${esc(titleOf(rec.summary.exerciseIds))}</h1>
-        <div class="row">${scoreChip(A.overall, { solid: true, text: band(A.overall).label })}</div></div>
+        <div class="row">${scoreChip(A.overall, { solid: true, text: band(A.overall).label })}${rec.series.some((s) => s.auto && s.exerciseId === s.auto.id && s.exerciseId !== 'skip') ? `<span class="badge">${icon('scan')}Exercice détecté automatiquement</span>` : ''}</div></div>
       <div class="kpis">
         <div><b>${rec.summary.nSeries}</b><span>série${rec.summary.nSeries > 1 ? 's' : ''}</span></div>
         <div><b>${A.repsTotal}</b><span>répétition${A.repsTotal > 1 ? 's' : ''}</span></div>
@@ -494,17 +549,22 @@ function tabSummary(el, cur) {
       <div class="small muted">${esc(c.tech.good ? c.tech.good(x.value) : '')}</div></div></div>`;
   };
   const exIds = [...new Set(rec.series.map((s) => s.exerciseId).filter((x) => x !== 'skip'))];
+  const unsure = rec.series.map((s, k) => ({ s, k })).filter(({ s }) => s.auto && s.exerciseId === s.auto.id && s.auto.level !== 'haute');
+  const check = unsure.length ? `<div class="banner warn" style="margin-bottom:12px">${icon('scan')}<div><b>Vérifiez l'exercice ${unsure.length > 1 ? `des séries ${listFr(unsure.map(({ k }) => k + 1))}` : `de la série ${unsure[0].k + 1}`}</b>
+      <p class="small" style="margin:2px 0 8px">${unsure.some(({ s }) => s.exerciseId === 'generic') ? 'Exercice non reconnu' : 'Reconnaissance incertaine'} : s'il n'est pas juste, corrigez-le, le score est recalculé tout de suite.</p>
+      <a class="btn sm" href="#series" id="goSeries">Vérifier les séries</a></div></div>` : '';
   el.innerHTML = `
+    ${check}
     ${warn.length ? `<div class="banner warn">${icon('info')}<div>${warn.map((w) => `<p class="small" style="margin:0 0 4px">${esc(w)}</p>`).join('')}</div></div>` : ''}
     <div class="grid cols-2" style="margin-top:16px">
       <section class="card"><h2 class="card-title">À corriger <span class="count">${issues.length}</span></h2>${issues.length ? issues.map(fault).join('') : `<p class="muted">${A.overall == null ? 'Aucune série notée.' : 'Rien d\'important à corriger. Bravo !'}</p>`}</section>
       <section class="card"><h2 class="card-title">Points forts <span class="count">${F.strengths.length}</span></h2>${F.strengths.length ? F.strengths.map(good).join('') : '<p class="muted">Pas encore de point fort mesuré.</p>'}</section>
     </div>
-    <section class="section">
+    <section class="section" id="series" tabindex="-1">
       <div class="section-head"><h2>Séries détectées</h2></div>
       <div class="card">
         <label class="field"><span>Exercice pour toutes les séries</span><select id="exAll">${exIds.length > 1 ? '<option value="" selected>Plusieurs exercices</option>' : ''}${exOptions(exIds.length === 1 ? exIds[0] : '', false)}</select></label>
-        <p class="small muted" style="margin-top:8px">Chaque changement de plan dans la vidéo crée une série. Si une série montre un autre exercice, changez-le : le score est recalculé tout de suite.</p>
+        <p class="small muted" style="margin-top:8px">Chaque changement de plan dans la vidéo crée une série. Si l'exercice d'une série n'est pas le bon, changez-le : le score est recalculé tout de suite.</p>
         ${A.series.map((s, k) => serieHTML(s, k, cur)).join('')}
       </div>
     </section>
@@ -525,6 +585,14 @@ function tabSummary(el, cur) {
     cur.rec.exerciseId = e.target.value; rescore();
   });
   $$('.exSel', el).forEach((sel) => sel.addEventListener('change', () => { cur.rec.series[+sel.dataset.k].exerciseId = sel.value; rescore(); }));
+  $$('[data-alt]', el).forEach((b) => b.addEventListener('click', () => {
+    const k = +b.dataset.k; cur.rec.series[k].exerciseId = b.dataset.alt;
+    toast(`Série ${k + 1} : ${byId(b.dataset.alt).name}.`); rescore();
+  }));
+  $('#goSeries')?.addEventListener('click', (e) => {
+    e.preventDefault(); const t = $('#series');
+    t.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); t.focus({ preventScroll: true });
+  });
   $$('[data-info]', el).forEach((inp) => inp.addEventListener('change', async () => {
     cur.rec[inp.dataset.info] = inp.value.trim(); cur.reports = {};
     await store.put(cur.rec); toast('Informations enregistrées.');
@@ -542,12 +610,25 @@ function serieHTML(s, k, cur) {
   }).join('');
   return `<div class="serie">
     <div class="serie-head"><b>Série ${k + 1}</b><span class="muted small">${mmss(s.start / fps)} → ${mmss(s.end / fps)} · ${meta}</span><span class="spacer"></span>${scoreChip(s.score)}</div>
+    ${detectionHTML(rec.series[k], k)}
     <div class="row" style="margin-top:10px"><select class="exSel" data-k="${k}" aria-label="Exercice de la série ${k + 1}">${exOptions(rec.series[k].exerciseId, true)}</select>
       ${rec.video ? `<a class="btn" href="#/resultat/${cur.id}/video?t=${(s.start / fps).toFixed(2)}">${icon('play')}Voir</a>` : ''}</div>
     ${s.skipped ? '' : `<details><summary>Détail des critères</summary><div class="scroll-x"><table class="crit-table"><thead><tr><th>Critère</th><th>Mesure</th><th>Cible</th><th>Points</th></tr></thead><tbody>${rows}</tbody></table></div>
       ${s.partial ? '<p class="small muted">Score partiel : moins de 60 % des critères ont pu être mesurés.</p>' : ''}
       ${s.reps.length ? `<p class="small muted">Tempo médian : ${fmt(s.conc, 1)} s ${esc(s.ex.phases.conc.toLowerCase())} · ${fmt(s.ecc, 1)} s ${esc(s.ex.phases.ecc.toLowerCase())}</p>` : ''}</details>`}
   </div>`;
+}
+
+const LEVEL_FR = { haute: 'élevée', moyenne: 'moyenne', faible: 'faible' };
+/** What the automatic detection found for one série, and one-tap corrections when it is unsure. */
+function detectionHTML(sd, k) {
+  const a = sd.auto; if (!a) return '';
+  if (sd.exerciseId !== a.id) {
+    return `<p class="det small muted">${icon('check')}<span>Exercice choisi à la main${a.id === 'generic' ? '' : ` · la détection proposait ${esc(byId(a.id).name)}`}</span></p>`;
+  }
+  const alts = a.level === 'haute' ? [] : a.alternatives.filter((id) => id !== 'generic').slice(0, a.id === 'generic' ? 3 : 2);
+  return `<p class="det small ${a.level}">${icon('scan')}<span>${a.id === 'generic' ? 'Exercice non reconnu : choisissez-le pour un score complet' : `Détecté automatiquement · fiabilité ${LEVEL_FR[a.level]}`}</span></p>
+    ${alts.length ? `<div class="alt-row"><span class="small muted">${a.id === 'generic' ? 'Peut-être :' : 'Ou plutôt :'}</span>${alts.map((id) => `<button class="btn sm" data-alt="${id}" data-k="${k}">${esc(byId(id).name)}</button>`).join('')}</div>` : ''}`;
 }
 
 function tabVideo(el, cur) {
@@ -735,7 +816,8 @@ function tabData(el, cur) {
       application: 'Analyse Muscu', version: APP_VERSION, date: new Date(rec.createdAt).toISOString(), client: rec.client, charge: rec.load ? `${rec.load} ${rec.unit}` : null,
       notes: rec.notes, video: rec.fileName, images_par_seconde: fps, modele: pose.precision, score_global: A.overall,
       series: A.series.map((s, k) => ({
-        serie: k + 1, exercice: s.skipped ? null : s.ex.name, ignoree: !!s.skipped, debut_s: +(s.start / fps).toFixed(2), fin_s: +(s.end / fps).toFixed(2), vue: s.view, score: s.score,
+        serie: k + 1, exercice: s.skipped ? null : s.ex.name, ignoree: !!s.skipped,
+        detection: rec.series[k]?.auto ? { exercice: byId(rec.series[k].auto.id).name, fiabilite: LEVEL_FR[rec.series[k].auto.level], corrigee: rec.series[k].exerciseId !== rec.series[k].auto.id } : null, debut_s: +(s.start / fps).toFixed(2), fin_s: +(s.end / fps).toFixed(2), vue: s.view, score: s.score,
         repetitions: s.reps.map((r) => ({ debut_s: +(r.start / fps).toFixed(2), point_cle_s: +(r.turn / fps).toFixed(2), fin_s: +(r.end / fps).toFixed(2), phase1_s: +r.conc.toFixed(2), phase2_s: +r.ecc.toFixed(2), amplitude: +r.rom.toFixed(4) })),
         criteres: s.crits.map((x) => ({ id: x.id, critere: x.label, mesure: x.measured, valeur: x.measured ? +x.value.toFixed(3) : null, unite: x.c.unit.trim(), points: x.measured ? +x.points.toFixed(2) : null, max: x.weight, raison: x.reason || null })),
       })),
@@ -939,7 +1021,12 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     if (el) offlineStatus().then((o) => { el.textContent = OFFLINE_TEXT[o]; });
   });
   navigator.serviceWorker.register('sw.js').then((reg) => {
-    const onWaiting = () => toast('Une nouvelle version est disponible.', 'Mettre à jour', () => reg.waiting?.postMessage('skipWaiting'));
+    let offered = null; // the waiting worker already offered (the page can hear about it twice)
+    const onWaiting = () => {
+      if (!reg.waiting || offered === reg.waiting) return;
+      offered = reg.waiting;
+      toast('Une nouvelle version est disponible.', 'Mettre à jour', () => reg.waiting?.postMessage('skipWaiting'));
+    };
     if (reg.waiting && hadController) onWaiting();
     reg.addEventListener('updatefound', () => {
       const nw = reg.installing;
@@ -957,7 +1044,7 @@ function welcome() {
   const d = document.createElement('dialog');
   d.innerHTML = `<h2>Bienvenue</h2>
     <ul class="small">
-      <li>Filmez une série, choisissez l'exercice : l'application compte les répétitions, mesure les angles et le tempo, et calcule un score sur 100.</li>
+      <li>Filmez une série : l'application reconnaît l'exercice, compte les répétitions, mesure les angles et le tempo, et calcule un score sur 100.</li>
       <li>Tout est analysé sur votre appareil. Vos vidéos ne sont envoyées nulle part.</li>
       <li>Les angles sont des estimations à partir d'une seule caméra : servez-vous du score comme d'un guide, pas comme d'un verdict.</li>
     </ul>
@@ -972,7 +1059,7 @@ function welcome() {
 function receiveVideo(file) {
   if (!file || job) return;
   draft.file = file;
-  toast(draft.exerciseId ? 'Vidéo reçue.' : 'Vidéo reçue : choisissez l\'exercice.');
+  toast(draft.mode === 'manual' && !draft.exerciseId ? 'Vidéo reçue : choisissez l\'exercice.' : 'Vidéo reçue : lancez l\'analyse.');
   if (location.hash.startsWith('#/nouvelle')) route(); else location.hash = '#/nouvelle';
 }
 async function takeSharedVideo() {
