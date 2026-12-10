@@ -9,7 +9,7 @@ import { renderReport, framesNeeded } from './report.js';
 import { store, settings, storageInfo } from './db.js';
 import { fmt } from './criteria.js';
 
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.2.1';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const view = document.getElementById('view');
@@ -364,7 +364,7 @@ async function startAnalysis() {
   } catch (e) {
     if (e.name === 'AbortError') { job = null; if (location.hash === '#/analyse') location.hash = '#/nouvelle'; return; }
     console.error(e);
-    if (job) { job.error = e.message || String(e); paintJob(); paintJobBanner(); }
+    if (job) { job.error = await analysisError(e); paintJob(); paintJobBanner(); }
   } finally { try { await wake?.release(); } catch (_) { /* ignore */ } }
 }
 
@@ -822,7 +822,7 @@ async function viewSettings() {
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const precDesc = { lite: 'Plus rapide, un peu moins précis. Pour les appareils anciens.', full: 'Bon équilibre entre vitesse et précision. Recommandé.', heavy: 'Le plus précis, 2 à 3 fois plus lent. Le modèle (30 Mo) est chargé une seule fois.' };
-  const offline = !!navigator.serviceWorker?.controller;
+  const offline = await offlineStatus();
   view.innerHTML = `
     <div class="page-head"><h1>Réglages</h1></div>
     <section class="card"><h2>Apparence</h2>
@@ -851,7 +851,7 @@ async function viewSettings() {
         <button class="btn danger" id="wipe" ${n ? '' : 'disabled'}>${icon('trash')}Tout effacer</button></div>
     </section>
     <section class="card"><h2>Application</h2>
-      <p>${offline ? 'Disponible hors ligne : l\'application fonctionne sans connexion.' : 'Mode hors ligne en cours de préparation (rechargez la page une fois).'}</p>
+      <p id="offlineStatus" aria-live="polite">${OFFLINE_TEXT[offline]}</p>
       ${standalone ? '<p class="small muted">Application installée.</p>' : `<button class="btn hidden" data-install>${icon('install')}Installer l'application</button>
       ${isIOS ? '<p class="small muted">Sur iPhone ou iPad : bouton Partager, puis « Sur l\'écran d\'accueil ».</p>' : ''}`}
       <p class="small muted" style="margin-top:10px">Version ${APP_VERSION} · détection de posture : MediaPipe Pose Landmarker (Google, licence Apache 2.0).</p>
@@ -877,7 +877,11 @@ async function viewSettings() {
     settings.set({ [key]: cast(b.dataset.v) }); $$(`#${id} button`).forEach((x) => x.setAttribute('aria-pressed', x === b)); after?.(b.dataset.v);
   });
   seg('unit', 'unit', String, (v) => { draft.unit = v; });
-  seg('prec', 'precision', String, (v) => { $('#precDesc').textContent = precDesc[v]; });
+  seg('prec', 'precision', String, (v) => {
+    $('#precDesc').textContent = precDesc[v];
+    warmEngine();
+    offlineStatus().then((o) => { const el = $('#offlineStatus'); if (el) el.textContent = OFFLINE_TEXT[o]; });
+  });
   seg('fps', 'maxFps', Number);
   seg('theme', 'theme', String, (v) => applyTheme(v));
   $('#keep').addEventListener('change', (e) => settings.set({ keepVideo: e.target.checked }));
@@ -899,8 +903,41 @@ function setupInstall() {
   });
 }
 
+// Offline analysis: the engine and the model of the chosen precision download in the background once the
+// service worker is active (sw.js, 'cache-engine'), so the first visit never waits for them.
+const ENGINE_CACHE = 'am-engine-1';
+const ENGINE_CORE = ['vendor/mediapipe/vision_bundle.mjs', 'vendor/mediapipe/wasm/vision_wasm_internal.js', 'vendor/mediapipe/wasm/vision_wasm_internal.wasm'];
+const OFFLINE_TEXT = {
+  none: "Mode hors ligne en cours de préparation : gardez l'application ouverte un instant avec une connexion.",
+  shell: "L'application s'ouvre sans connexion. Le moteur d'analyse (20 à 45 Mo selon la précision) se télécharge en arrière-plan : gardez-la ouverte un moment avec une connexion pour pouvoir aussi analyser hors ligne.",
+  full: "Disponible hors ligne, analyse comprise : l'application fonctionne sans connexion.",
+};
+async function offlineStatus() {
+  if (!navigator.serviceWorker?.controller || !('caches' in window)) return 'none';
+  const c = await caches.open(ENGINE_CACHE);
+  const need = [...ENGINE_CORE, `models/pose_landmarker_${settings.get().precision}.task`].map((f) => new URL(f, document.baseURI).href);
+  return (await Promise.all(need.map((u) => c.match(u)))).every(Boolean) ? 'full' : 'shell';
+}
+// An engine file could not be loaded: most often the device is offline before the background download ended.
+async function analysisError(e) {
+  const msg = e?.message || String(e);
+  if (!/fetch|wasm|network|aborted\(/i.test(msg)) return msg;
+  if ((await offlineStatus().catch(() => 'none')) === 'full') return msg;
+  return "Le moteur d'analyse n'est pas encore sur cet appareil. Connectez-vous à Internet le temps qu'il se télécharge (20 à 45 Mo selon la précision), puis relancez l'analyse.";
+}
+function warmEngine() {
+  if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
+  navigator.serviceWorker.ready.then((r) => r.active?.postMessage({ type: 'cache-engine', precision: settings.get().precision })).catch(() => {});
+}
+
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   const hadController = !!navigator.serviceWorker.controller;
+  warmEngine();
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data?.type !== 'engine-cached') return;
+    const el = $('#offlineStatus');
+    if (el) offlineStatus().then((o) => { el.textContent = OFFLINE_TEXT[o]; });
+  });
   navigator.serviceWorker.register('sw.js').then((reg) => {
     const onWaiting = () => toast('Une nouvelle version est disponible.', 'Mettre à jour', () => reg.waiting?.postMessage('skipWaiting'));
     if (reg.waiting && hadController) onWaiting();
