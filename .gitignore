@@ -4,3 +4,9 @@ __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
+
+# Gros fichiers du moteur : récupérés et vérifiés au moment de la publication (.github/workflows/pages.yml).
+# Ils restent dans le dossier local pour serve.py.
+models/pose_landmarker_full.task
+models/pose_landmarker_heavy.task
+vendor/mediapipe/wasm/vision_wasm_internal.wasm

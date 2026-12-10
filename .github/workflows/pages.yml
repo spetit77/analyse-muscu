@@ -1,0 +1,73 @@
+# Publishes the app on GitHub Pages.
+# The large engine files (WebAssembly engine and two pose models, about 55 MB) are not stored in the
+# repository: they are fetched here from their official sources and checked against fixed SHA-256
+# fingerprints, so the published files are exactly the ones the app was built and tested with.
+# If a source ever serves different bytes, the check fails and the site already online stays as it is.
+name: Publier sur GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Préparer le site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Récupérer le moteur et les modèles (empreintes vérifiées)
+        shell: bash
+        run: |
+          set -euo pipefail
+          get() { # url, destination, sha256
+            mkdir -p "$(dirname "$2")"
+            curl -fsSL --retry 3 -o "$2" "$1"
+            echo "$3  $2" | sha256sum -c -
+          }
+          G=https://storage.googleapis.com/mediapipe-models/pose_landmarker
+          get "$G/pose_landmarker_full/float16/latest/pose_landmarker_full.task" models/pose_landmarker_full.task \
+            4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad
+          get "$G/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task" models/pose_landmarker_heavy.task \
+            64437af838a65d18e5ba7a0d39b465540069bc8aae8308de3e318aad31fcbc7b
+
+          # WebAssembly engine from the official npm package, same version as vendor/mediapipe.
+          npm pack @mediapipe/tasks-vision@1.3.0 --silent > /dev/null
+          tar -xzf mediapipe-tasks-vision-1.3.0.tgz package/wasm/vision_wasm_internal.wasm package/wasm/vision_wasm_internal.js package/vision_bundle.mjs
+          mv package/wasm/vision_wasm_internal.wasm vendor/mediapipe/wasm/
+          echo "c17c385bfc0000852dacf350f92c19a0e4bc353c2e17d96a866259bc9f68fe8e  vendor/mediapipe/wasm/vision_wasm_internal.wasm" | sha256sum -c -
+          # The JavaScript half of the engine is in the repository: it must come from the same package version.
+          cmp package/wasm/vision_wasm_internal.js vendor/mediapipe/wasm/vision_wasm_internal.js
+          cmp package/vision_bundle.mjs vendor/mediapipe/vision_bundle.mjs
+          rm -rf package mediapipe-tasks-vision-1.3.0.tgz
+
+          # The fast model is stored in the repository.
+          echo "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a  models/pose_landmarker_lite.task" | sha256sum -c -
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+
+  deploy:
+    name: Publier
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
